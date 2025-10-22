@@ -2,8 +2,9 @@ import pandas as pd
 from mlxtend.frequent_patterns import fpgrowth, association_rules
 import os
 import argparse
+import csv
 
-def mine_association_rules(min_support, min_confidence):
+def mine_association_rules(min_support, min_confidence, auto_tune=False):
     """
     從前處理過的心臟病資料集中挖掘關聯規則。
     """
@@ -23,18 +24,48 @@ def mine_association_rules(min_support, min_confidence):
     print("--- 頻繁項集探索 (前 5 筆) ---")
     print(frequent_itemsets.head())
 
-    # 步驟 2: 從頻繁項集產生關聯規則
-    rules = association_rules(frequent_itemsets, metric="confidence", min_threshold=min_confidence)
-    
-    # 步驟 3: 篩選規則，僅保留結果 (consequents) 為 'HeartDisease' 的規則
-    # 同時確保結果只有 'HeartDisease' 這一項，避免如 {A} -> {HeartDisease, B} 這類較複雜的規則
-    rules = rules[rules['consequents'].apply(lambda x: 'HeartDisease' in str(x) and len(x) == 1)]
-    
-    # 步驟 4: 根據 lift 與 confidence 雙重指標降序排列，找出關聯性最強的規則
-    # lift > 1 表示正相關，越大代表 X 的出現對 Y 的出現的提升效果越強；confidence 作為次要排序避免指標並列
-    rules = rules.sort_values(by=['lift', 'confidence'], ascending=[False, False])
+    # 步驟 2: 從頻繁項集產生關聯規則（初次嘗試使用傳入的 min_confidence）
+    def contains_heart_in_consequents(s):
+        # s 通常是 frozenset，內含 item 名稱或分割字串；嘗試多種字串比對以提高健壯性
+        try:
+            for item in s:
+                si = str(item)
+                if 'HeartDisease' in si or si == 'True' or si == 'HeartDisease=True':
+                    return True
+        except Exception:
+            return False
+        return False
 
-    print(f"\n找到 {len(rules)} 條以 HeartDisease=True 為結果的規則。")
+    # helper: 產生規則並回傳排序後的 rules 與只包含 HeartDisease 的子集 hd_rules
+    def gen_rules(conf_thresh):
+        r = association_rules(frequent_itemsets, metric="confidence", min_threshold=conf_thresh)
+        r_sorted = r.sort_values(by=['lift', 'confidence'], ascending=[False, False])
+        hd = r_sorted[r_sorted['consequents'].apply(lambda x: contains_heart_in_consequents(x))]
+        return r_sorted, hd
+
+    # 先用傳入門檻產生規則
+    rules, hd_rules = gen_rules(min_confidence)
+
+    # 若使用者要求 auto_tune，且目前找到的 HeartDisease 規則小於 5，則逐步降低 confidence 嘗試
+    if auto_tune:
+        tried = [min_confidence]
+        attempts = [0.25, 0.2, 0.15, 0.1]
+        print(f"\nauto_tune 已啟用，初始 min_confidence={min_confidence}，將嘗試其他門檻: {attempts}")
+        for c in attempts:
+            if len(hd_rules) >= 5:
+                break
+            if c in tried:
+                continue
+            print(f"嘗試 min_confidence={c} ...")
+            rules_try, hd_try = gen_rules(c)
+            print(f"  產生規則數: {len(rules_try)}, 包含 HeartDisease 的規則數: {len(hd_try)}")
+            tried.append(c)
+            if len(hd_try) >= 5:
+                rules, hd_rules = rules_try, hd_try
+                print(f"找到 >=5 筆 HeartDisease 規則（min_confidence={c}）")
+                break
+
+    print(f"\n總共產生規則數: {len(rules)}; 其中包含 HeartDisease 的規則數: {len(hd_rules)}")
     print("\n--- 關聯規則探索 (前 10 筆, 依 lift、confidence 排序) ---")
     print(rules.head(10))
 
@@ -43,13 +74,28 @@ def mine_association_rules(min_support, min_confidence):
     rules.to_csv(output_raw_path, index=False)
     print(f"\n所有原始規則已儲存至: {output_raw_path}")
 
+    # 儲存所有包含 HeartDisease 的規則（debug 用）
+    hd_debug_path = os.path.join('.datasets', 'hd_rules_debug.csv')
+    if len(hd_rules) > 0:
+        hd_rules.to_csv(hd_debug_path, index=False)
+        print(f"包含 HeartDisease 的規則已儲存至: {hd_debug_path}")
+    else:
+        # 若沒有找到，仍輸出空檔與提示
+        with open(hd_debug_path, 'w', newline='') as f:
+            writer = csv.writer(f)
+            writer.writerow(['antecedents','consequents','antecedent support','consequent support','support','confidence','lift'])
+        print(f"未找到包含 HeartDisease 的規則；已建立空的 debug 檔: {hd_debug_path}")
+
     # 篩選出品質較高的規則 (lift > 1.5 且 confidence > 0.25)
     pruned_rules = rules[(rules['lift'] > 1.5) & (rules['confidence'] > 0.25)]
     pruned_rules.to_csv(output_pruned_path, index=False)
     print(f"篩選後的高品質規則已儲存至: {output_pruned_path}")
 
-    # 挑選並儲存最具代表性的 5 條規則（依 lift、confidence 排序後直接取前五筆）
-    top5_rules = rules.head(5)
+    # 若有 HeartDisease 相關規則，從中挑選最具代表性的前 5 條，否則從所有規則選 top5（仍可能為空）
+    if len(hd_rules) > 0:
+        top5_rules = hd_rules.head(5)
+    else:
+        top5_rules = rules.head(5)
     top5_rules.to_csv(output_top5_path, index=False)
     print("最具代表性的 Top 5 規則（依 lift、confidence 排序）如下：")
     print(top5_rules)
@@ -60,8 +106,9 @@ if __name__ == '__main__':
     # --- 命令列參數設定 ---
     # 允許使用者從外部傳入參數，增加腳本的靈活性
     parser = argparse.ArgumentParser(description="從心臟病資料集挖掘關聯規則")
-    parser.add_argument('--min_support', type=float, default=0.01, help='FP-Growth 演算法的最小支持度')
-    parser.add_argument('--min_confidence', type=float, default=0.2, help='關聯規則的最小信賴度')
+    parser.add_argument('--min_support', type=float, default=0.05, help='FP-Growth 演算法的最小支持度（預設提高以縮短執行時間）')
+    parser.add_argument('--min_confidence', type=float, default=0.3, help='關聯規則的最小信賴度（預設提高以縮短執行時間）')
+    parser.add_argument('--auto_tune', action='store_true', help='若找不到足夠的 HeartDisease 規則，自動降低 confidence 嘗試找到至少 5 筆')
     args = parser.parse_args()
 
-    mine_association_rules(args.min_support, args.min_confidence)
+    mine_association_rules(args.min_support, args.min_confidence, auto_tune=args.auto_tune)
