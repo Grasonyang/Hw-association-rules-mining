@@ -30,12 +30,12 @@ def mine_association_rules(min_support, min_confidence):
     # 同時確保結果只有 'HeartDisease' 這一項，避免如 {A} -> {HeartDisease, B} 這類較複雜的規則
     rules = rules[rules['consequents'].apply(lambda x: 'HeartDisease' in str(x) and len(x) == 1)]
     
-    # 步驟 4: 根據 lift 指標降序排列，找出關聯性最強的規則
-    # lift > 1 表示正相關, 越大代表 X 的出現對 Y 的出現的提升效果越強
-    rules = rules.sort_values(by='lift', ascending=False)
+    # 步驟 4: 根據 lift 與 confidence 雙重指標降序排列，找出關聯性最強的規則
+    # lift > 1 表示正相關，越大代表 X 的出現對 Y 的出現的提升效果越強；confidence 作為次要排序避免指標並列
+    rules = rules.sort_values(by=['lift', 'confidence'], ascending=[False, False])
 
     print(f"\n找到 {len(rules)} 條以 HeartDisease=True 為結果的規則。")
-    print("\n--- 關聯規則探索 (前 10 筆, 依 lift 排序) ---")
+    print("\n--- 關聯規則探索 (前 10 筆, 依 lift、confidence 排序) ---")
     print(rules.head(10))
 
     # --- 規則儲存 ---
@@ -48,17 +48,11 @@ def mine_association_rules(min_support, min_confidence):
     pruned_rules.to_csv(output_pruned_path, index=False)
     print(f"篩選後的高品質規則已儲存至: {output_pruned_path}")
 
-    # 挑選並儲存最具代表性的 5 條規則
-    # 這裡的挑選是基於 lift, confidence 以及規則的簡潔性與可解釋性
-    top5_rules_antecedents = [
-        frozenset({'Stroke'}),
-        frozenset({'DiffWalking', 'Diabetic'}),
-        frozenset({'KidneyDisease'}),
-        frozenset({'AgeCategory=Elderly', 'Diabetic', 'Sex=Male'}),
-        frozenset({'DiffWalking'})
-    ]
-    top5_rules = rules[rules['antecedents'].isin(top5_rules_antecedents)]
+    # 挑選並儲存最具代表性的 5 條規則（依 lift、confidence 排序後直接取前五筆）
+    top5_rules = rules.head(5)
     top5_rules.to_csv(output_top5_path, index=False)
+    print("最具代表性的 Top 5 規則（依 lift、confidence 排序）如下：")
+    print(top5_rules)
     print(f"最具代表性的 Top 5 規則已儲存至: {output_top5_path}")
 
 
